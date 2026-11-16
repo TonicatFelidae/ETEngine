@@ -18,9 +18,9 @@ namespace ETEngine
         void Awake()
         {
 #if UNITY_ANDROID
-            ISOsafeArea.gameObject.SetActive(false);
+            ISOsafeArea?.gameObject.SetActive(false);
 #else 
-            ISOsafeArea.gameObject.SetActive(true && _isVerticalMobile);
+            ISOsafeArea?.gameObject.SetActive(true && _isVerticalMobile);
 #endif
 
         }
