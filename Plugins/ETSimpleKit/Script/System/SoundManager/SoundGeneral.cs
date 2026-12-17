@@ -1,11 +1,14 @@
+using System;
 using ET;
 using ET.ETPlayerPref;
 using ET.SupportKit;
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.AddressableAssets;
 using UnityEngine.Audio;
 using UnityEngine.Events;
+using UnityEngine.ResourceManagement.AsyncOperations;
 namespace ETSimpleKit.SoundSystem
 {
     /// <summary>
@@ -34,7 +37,12 @@ namespace ETSimpleKit.SoundSystem
         public List<AudioClip> UIClips;
         public List<AudioClip> catTouchClips;
         private int _lastCatTouchIndex = -1;
-        private Dictionary<string, AudioClip> soundsDict;
+        private Dictionary<string, AudioClip> soundsDict = new();
+        private readonly Dictionary<string, AudioClipData> _cachedClipData = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, AsyncOperationHandle<AudioClipData>> _loadedClipHandles = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, AsyncOperationHandle<IList<AudioClipData>>> _loadedLabelHandles = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, List<string>> _labelKeys = new(StringComparer.OrdinalIgnoreCase);
+        private bool _isDestroyed;
         [Header("OPTIONS")]
         public float amberMultiply = 1;
         private ETPoolManager _eTPoolManager = new();
@@ -79,6 +87,11 @@ namespace ETSimpleKit.SoundSystem
         {
             DontDestroyOnLoad(this);
         }
+        private void OnDestroy()
+        {
+            _isDestroyed = true;
+            ReleaseAllAddressables();
+        }
         private void Start()
         {
            InitiationCheck();
@@ -109,8 +122,8 @@ namespace ETSimpleKit.SoundSystem
         /// </summary>
         /// <param name="index"></param>
         /// <param name="pitch"></param>
-        public void PlayEF3D(int index, float pitch = 1, bool allowOverlap = false) => PlayEF3D(index, Camera.main.transform.position, pitch, allowOverlap);
-        public void PlayEF3D(string id, float pitch = 1) => PlayEF3D(id, Camera.main.transform.position, pitch);
+        public SoundObject3D PlayEF3D(int index, float pitch = 1, bool allowOverlap = false) => PlayEF3D(index, Camera.main.transform.position, pitch, allowOverlap);
+        public SoundObject3D PlayEF3D(string id, float pitch = 1) => PlayEF3D(id, Camera.main.transform.position, pitch);
         /// <summary>
         /// Play effect in 3D so player can hear it loud or soft depend on distance
         /// Feature with pool system
@@ -118,29 +131,256 @@ namespace ETSimpleKit.SoundSystem
         /// <param name="index"></param>
         /// <param name="loc"></param>
         /// <param name="pitch"></param>
-        public void PlayEF3D(int index, Vector3 loc, float pitch = 1, bool allowOverlap = false)
+        public SoundObject3D PlayEF3D(int index, Vector3 loc, float pitch = 1, bool allowOverlap = false)
         {
             if (index > effectClips.Count - 1)
             {
                 Debug.LogWarning($"PlayEF3D: index {index} is out of range for effectClips.");
-                return;
+                return null;
             }
             if (allowOverlap)
             {
                 // Bypass pool system for overlapping sounds - use PlayOneShot directly
                 _soEF.PlayOneShot(effectClips[index], EFVolume);
-                return;
+                return null;
             }
             SoundObject3D go = _eTPoolManager.GetObjectFromPool<SoundObject3D>(index.ToString(), Sound3DContainer, _pp_soundObject3D);
-            go.Init(this);
+            go.BeginSession(this);
             go.Play(loc, effectClips[index], EFVolume, pitch);
+            return go;
         }
-        public void PlayEF3D(string index, Vector3 loc, float pitch = 1)
+        public SoundObject3D PlayEF3D(AudioClip clip, Vector3 loc, float pitch = 1f, float volumeScale = 1f, float spatialBlend = 1f, float minDistance = 1f, float maxDistance = 20f, bool allowOverlap = false)
         {
-            
-            SoundObject3D go = _eTPoolManager.GetObjectFromPool<SoundObject3D>(index.ToString(), Sound3DContainer, _pp_soundObject3D);
-            go.Init(this);
-            go.Play(loc, soundsDict[index], EFVolume, pitch);
+            SoundObject3D go = _eTPoolManager.GetObjectFromPool<SoundObject3D>(clip.name, Sound3DContainer, _pp_soundObject3D);
+            go.BeginSession(this);
+            go.SetVolumeScale(volumeScale);
+            go.Play(loc, clip, EFVolume, pitch, spatialBlend, minDistance, maxDistance, allowOverlap);
+            return go;
+        }
+
+        public SoundObject3D PlayEF3D(string addressId, Vector3 loc, float pitch = 1f, float volumeScale = 1f, bool allowOverlap = false)
+        {
+            SoundObject3D go = _eTPoolManager.GetObjectFromPool<SoundObject3D>(addressId, Sound3DContainer, _pp_soundObject3D);
+            int token = go.BeginSession(this);
+            go.SetPosition(loc);
+            go.SetVolumeScale(volumeScale);
+
+            if (soundsDict.TryGetValue(addressId, out AudioClip dictClip))
+            {
+                go.Play(loc, dictClip, EFVolume, pitch, allowOverlap);
+                return go;
+            }
+
+            LoadAudioClipData(addressId, data =>
+            {
+                if (go.SessionToken != token || !go.gameObject.activeSelf)
+                {
+                    return;
+                }
+
+                AudioClip clip = data.PickClip();
+                float resolvedPitch = data.PickPitch(pitch);
+                float resolvedBaseVolume = EFVolume * data.Volume;
+                bool resolvedOverlap = allowOverlap || data.AllowOverlap;
+                go.Play(go.transform.position, clip, resolvedBaseVolume, resolvedPitch, data.SpatialBlend, data.MinDistance, data.MaxDistance, resolvedOverlap, data.Loop);
+            });
+
+            return go;
+        }
+
+        public void PlayEF(string addressId, float volumeScale = 1f, float pitch = 1f, bool allowOverlap = true)
+        {
+            LoadAudioClipData(addressId, data =>
+            {
+                AudioClip clip = data.PickClip();
+                float resolvedVolume = EFVolume * data.Volume * volumeScale;
+                _soEF.pitch = data.PickPitch(pitch);
+                if (allowOverlap && data.AllowOverlap)
+                {
+                    _soEF.PlayOneShot(clip, resolvedVolume);
+                    return;
+                }
+
+                _soEF.clip = clip;
+                _soEF.volume = resolvedVolume;
+                _soEF.loop = data.Loop;
+                _soEF.Play();
+            });
+        }
+
+        public void PlayAB(string addressId, float volumeScale = 1f, float pitch = 1f)
+        {
+            LoadAudioClipData(addressId, data =>
+            {
+                _soAB.clip = data.PickClip();
+                _soAB.volume = BGVolume * amberMultiply * data.Volume * volumeScale;
+                _soAB.pitch = data.PickPitch(pitch);
+                _soAB.loop = data.Loop;
+                _soAB.Play();
+            });
+        }
+
+        public void PlayBG(string addressId, float volumeScale = 1f, float pitch = 1f)
+        {
+            LoadAudioClipData(addressId, data =>
+            {
+                _soBG.clip = data.PickClip();
+                _soBG.volume = BGVolume * data.Volume * volumeScale;
+                _soBG.pitch = data.PickPitch(pitch);
+                _soBG.loop = data.Loop;
+                _soBG.Play();
+            });
+        }
+
+        public void PlayUI(string addressId, float volumeScale = 1f, float pitch = 1f, bool allowOverlap = true)
+        {
+            LoadAudioClipData(addressId, data =>
+            {
+                AudioClip clip = data.PickClip();
+                float resolvedVolume = UIVolume * data.Volume * volumeScale;
+                _soUI.pitch = data.PickPitch(pitch);
+                if (allowOverlap && data.AllowOverlap)
+                {
+                    _soUI.PlayOneShot(clip, resolvedVolume);
+                    return;
+                }
+
+                _soUI.clip = clip;
+                _soUI.volume = resolvedVolume;
+                _soUI.loop = data.Loop;
+                _soUI.Play();
+            });
+        }
+
+        public void PreloadLabel(string label) => PreloadLabel(label, delegate { });
+        public void PreloadLabel(string label, Action onComplete)
+        {
+            if (_loadedLabelHandles.ContainsKey(label))
+            {
+                onComplete();
+                return;
+            }
+
+            List<string> keys = new();
+            _labelKeys[label] = keys;
+
+            AsyncOperationHandle<IList<AudioClipData>> handle = Addressables.LoadAssetsAsync<AudioClipData>(
+                label,
+                data =>
+                {
+                    _cachedClipData[data.name] = data;
+                    keys.Add(data.name);
+                });
+
+            _loadedLabelHandles[label] = handle;
+            handle.Completed += _ => onComplete();
+        }
+
+        public void ReleaseLabel(string label)
+        {
+            if (!_loadedLabelHandles.TryGetValue(label, out AsyncOperationHandle<IList<AudioClipData>> handle))
+            {
+                return;
+            }
+
+            if (_labelKeys.TryGetValue(label, out List<string> keys))
+            {
+                for (int i = 0; i < keys.Count; i++)
+                {
+                    _cachedClipData.Remove(keys[i]);
+                }
+
+                _labelKeys.Remove(label);
+            }
+
+            _loadedLabelHandles.Remove(label);
+            Addressables.Release(handle);
+        }
+
+        public void ReleaseAddress(string addressId)
+        {
+            _cachedClipData.Remove(addressId);
+            if (_loadedClipHandles.TryGetValue(addressId, out AsyncOperationHandle<AudioClipData> handle))
+            {
+                _loadedClipHandles.Remove(addressId);
+                Addressables.Release(handle);
+            }
+        }
+
+        public void ReleaseAllAddressables()
+        {
+            foreach (var pair in _loadedClipHandles)
+            {
+                Addressables.Release(pair.Value);
+            }
+            _loadedClipHandles.Clear();
+
+            foreach (var pair in _loadedLabelHandles)
+            {
+                Addressables.Release(pair.Value);
+            }
+            _loadedLabelHandles.Clear();
+            _labelKeys.Clear();
+            _cachedClipData.Clear();
+        }
+
+        private void LoadAudioClipData(string addressId, Action<AudioClipData> onReady)
+        {
+            if (_cachedClipData.TryGetValue(addressId, out AudioClipData cached))
+            {
+                onReady(cached);
+                return;
+            }
+
+            if (_loadedClipHandles.TryGetValue(addressId, out AsyncOperationHandle<AudioClipData> existingHandle))
+            {
+                if (existingHandle.IsDone)
+                {
+                    if (existingHandle.Status != AsyncOperationStatus.Succeeded)
+                    {
+                        _loadedClipHandles.Remove(addressId);
+                        return;
+                    }
+
+                    _cachedClipData[addressId] = existingHandle.Result;
+                    onReady(existingHandle.Result);
+                }
+                else
+                {
+                    existingHandle.Completed += op =>
+                    {
+                        if (_isDestroyed || op.Status != AsyncOperationStatus.Succeeded) return;
+                        _cachedClipData[addressId] = op.Result;
+                        onReady(op.Result);
+                    };
+                }
+                return;
+            }
+
+            AsyncOperationHandle<AudioClipData> handle = Addressables.LoadAssetAsync<AudioClipData>(addressId);
+            if (handle.IsDone)
+            {
+                if (handle.Status == AsyncOperationStatus.Succeeded)
+                {
+                    _loadedClipHandles[addressId] = handle;
+                    _cachedClipData[addressId] = handle.Result;
+                    onReady(handle.Result);
+                }
+                return;
+            }
+
+            _loadedClipHandles[addressId] = handle;
+            handle.Completed += op =>
+            {
+                if (_isDestroyed || op.Status != AsyncOperationStatus.Succeeded)
+                {
+                    _loadedClipHandles.Remove(addressId);
+                    return;
+                }
+
+                _cachedClipData[addressId] = op.Result;
+                onReady(op.Result);
+            };
         }
         //pitch
         public void SetPitch(SoundType soundType, float pitch)
@@ -329,7 +569,7 @@ namespace ETSimpleKit.SoundSystem
                         // Multiple clips, avoid playing the same one twice in a row
                         do
                         {
-                            randomIndex = Random.Range(0, catTouchClips.Count);
+                            randomIndex = UnityEngine.Random.Range(0, catTouchClips.Count);
                         } while (randomIndex == _lastCatTouchIndex);
                     }
 
@@ -349,7 +589,7 @@ namespace ETSimpleKit.SoundSystem
         //sp
         AudioClip GetRandomClip(List<AudioClip> list)
         {
-            int ran = Random.Range(0, list.Count);
+            int ran = UnityEngine.Random.Range(0, list.Count);
             AudioClip au = list[ran];
             return au;
         }
@@ -476,6 +716,7 @@ namespace ETSimpleKit.SoundSystem
         #region Master channel
         private const string MAKey = "MA";
         private float MA => PlayerPrefs.GetFloat(MAKey, 1);
+        public float MasterVolume => MA;
         private float memorisedMAVolume;
         public void ToggleMasterVolume()
         {
