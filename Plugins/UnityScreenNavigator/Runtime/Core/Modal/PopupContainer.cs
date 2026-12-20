@@ -323,8 +323,9 @@ namespace UnityScreenNavigator.Runtime.Core.Modal
         )
         {
             Assert.IsNotNull(resourceKey);
-            //Assert.IsFalse(IsInTransition,
-            //    "Cannot transition because the screen is already in transition.");
+            while (IsInTransition)
+                yield return null;
+
             _transitionHandler.Begin();
 
             // If the user explicitly specifies modalId, use it, otherwise generate it
