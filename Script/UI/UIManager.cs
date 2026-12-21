@@ -25,12 +25,12 @@ namespace ETEngine
         }
 
         public async UniTask<T> PushPage<T>(string pageId = null, bool playAnimation = true,
-            Action<(string pageId, T page)> loadCallback = null
+            Action<(string pageId, T page)> loadCallback = null, bool stack = true
         )
             where T : Page
         {
             if (string.IsNullOrEmpty(pageId)) pageId = typeof(T).Name;
-            var handle = PageContainer.Push<T>(pageId, playAnimation: playAnimation, onLoad: loadCallback);
+            var handle = PageContainer.Push<T>(pageId, playAnimation: playAnimation, stack: stack, onLoad: loadCallback);
             var result = await handle.Task;
 
             // The result should be the Page object returned from the coroutine

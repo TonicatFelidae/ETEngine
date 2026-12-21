@@ -45,6 +45,18 @@ namespace UnityScreenNavigator.Runtime.Core.Page
         {
             var handles = new List<AsyncProcessHandle>();
 
+            if (!playAnimation)
+            {
+                var entering = context.EnterPage.Enter(true, false, context.ExitPage);
+                while (!entering.IsTerminated) yield return entering;
+                if (context.ExitPage is Page exitingPage)
+                {
+                    var exiting = exitingPage.Exit(true, false, context.EnterPage);
+                    while (!exiting.IsTerminated) yield return exiting;
+                }
+                yield break;
+            }
+
             if (context.ExitPage != null)
                 handles.Add(context.ExitPage.Exit(true, playAnimation, context.EnterPage));
 
@@ -95,6 +107,18 @@ namespace UnityScreenNavigator.Runtime.Core.Page
 
         public IEnumerator Pop(PagePopContext context, bool playAnimation)
         {
+            if (!playAnimation)
+            {
+                if (context.EnterPage is Page enteringPage)
+                {
+                    var entering = enteringPage.Enter(false, false, context.ExitPage);
+                    while (!entering.IsTerminated) yield return entering;
+                }
+                var exiting = context.ExitPage.Exit(false, false, context.EnterPage);
+                while (!exiting.IsTerminated) yield return exiting;
+                yield break;
+            }
+
             // When popping multiple pages at once, only play the animation for
             // the first page exiting (currently visible) and the page that is coming in.
             var handles = new List<AsyncProcessHandle>

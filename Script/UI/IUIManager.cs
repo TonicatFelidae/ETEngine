@@ -20,7 +20,7 @@ namespace ETEngine
         /// <param name="playAnimation">Play Anim or not</param>
         /// <param name="loadCallback">Need callback</param>
         UniTask<T> PushPage<T>(string pageId = null, bool playAnimation = true,
-            Action<(string pageId, T page)> loadCallback = null
+            Action<(string pageId, T page)> loadCallback = null, bool stack = true
         ) where T : Page;
         async UniTask PushPage<T>(Action<(string pageId, T page)> loadCallback
         ) where T : Page => await PushPage(null, true, loadCallback);
